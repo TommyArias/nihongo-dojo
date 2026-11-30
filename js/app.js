@@ -33,12 +33,16 @@ const defaultState = () => ({
   read: {},     // texte id -> true (réussi)
   manga: {},    // manga id -> true (compris)
   mistakes: {}, // clé de question -> {n, d}
+  clips: {},    // clip id -> {seen, ok}
+  clipLikes: {},
   history: {},  // 'YYYY-MM-DD' -> XP gagnés
   examLog: [],  // [{lv, d, p, ok}]
   bestStreak: 0,
   settings: {
     romaji: true, rate: 0.85, goal: 50, theme: 'auto', newPerSession: 10, cardDir: 'jp',
     furigana: true, reminder: { on: false, h: 19, m: 0 },
+    notifQuiz: { on: false, every: 1, night: true },
+    clipSubs: 'both', clipHint: false,
     conj: { forms: ['masu', 'masen', 'mashita', 'te'], mode: 'mcq' },
     kanaQuiz: { script: 'hira', groups: ['a', 'k', 's', 't', 'n'], mode: 'type', count: 20 },
   },
@@ -53,6 +57,7 @@ function loadState() {
       return { ...d, ...raw, settings: { ...d.settings, ...rs,
         kanaQuiz: { ...d.settings.kanaQuiz, ...(rs.kanaQuiz || {}) },
         reminder: { ...d.settings.reminder, ...(rs.reminder || {}) },
+        notifQuiz: { ...d.settings.notifQuiz, ...(rs.notifQuiz || {}) },
         conj: { ...d.settings.conj, ...(rs.conj || {}) } } };
     }
   } catch (e) { /* état corrompu : on repart de zéro */ }
@@ -197,6 +202,8 @@ const rubyPlain = (s) => s.replace(RUBY_RE, '$2');
 document.addEventListener('click', (e) => {
   const p = e.target.closest('[data-play]');
   if (p) { const d = LISTENING.find((x) => x.id === p.dataset.play); if (d) playDialogue(d); return; }
+  const cp = e.target.closest('[data-clip]');
+  if (cp) { const c = CLIPS.find((x) => x.id === cp.dataset.clip); if (c) playClipAudio(c); return; }
   const b = e.target.closest('[data-say]');
   if (b) { e.stopPropagation(); speak(b.dataset.say); }
 }, true);
@@ -535,6 +542,7 @@ function questionFromKey(key) {
     if (t === 'v') { const v = VOCAB.find((x) => x.id === a); return v && qVocab(v); }
     if (t === 'r') { const v = VOCAB.find((x) => x.id === a); return v && qReading(v); }
     if (t === 'k') { const k = KANJI.find((x) => x.k === a); return k && qKanji(k); }
+    if (t === 'cl') { const c = CLIPS.find((x) => x.id === a); return c && qClip(c); }
     if (t === 'kana') { const k = KANA.find((x) => x.ch === a); return k && qKana(k); }
     if (t === 'g') return LESSONS[+a] && LESSONS[+a].quiz[+b] ? qGrammar(+a, +b) : null;
     if (t === 'p') return PARTICLES[+a] ? qParticle(+a) : null;
@@ -545,7 +553,7 @@ function questionFromKey(key) {
   } catch (e) { /* clé obsolète */ }
   return null;
 }
-const MISTAKE_TYPES = { v: 'Vocabulaire', r: 'Lecture de mots', k: 'Kanji', kana: 'Kana', g: 'Grammaire', p: 'Particules', c: 'Conjugaison', l: 'Écoute', t: 'Lecture de textes', m: 'Manga' };
+const MISTAKE_TYPES = { v: 'Vocabulaire', r: 'Lecture de mots', k: 'Kanji', kana: 'Kana', g: 'Grammaire', p: 'Particules', c: 'Conjugaison', l: 'Écoute', t: 'Lecture de textes', m: 'Manga', cl: 'Clips vidéo' };
 function addMistake(key) {
   if (!key) return;
   const m = S.mistakes[key] || { n: 0 };
@@ -563,11 +571,12 @@ const mistakeCount = () => Object.keys(S.mistakes).length;
    ========================================================= */
 const view = $('#view');
 let keyHandler = null;
+let routeCleanup = null; // appelé quand on quitte une page (ex. : arrêter le feed de clips)
 document.addEventListener('keydown', (e) => { if (keyHandler) keyHandler(e); });
 
 const NAV_PARENT = {
   'kana-quiz': 'kana', flashcards: 'vocab', 'vocab-quiz': 'vocab', 'kanji-quiz': 'kanji', exam: 'jlpt',
-  listening: 'practice', reading: 'practice', manga: 'practice', conj: 'practice', particles: 'practice', review: 'practice', numbers: 'practice',
+  listening: 'practice', reading: 'practice', manga: 'practice', clips: 'practice', conj: 'practice', particles: 'practice', review: 'practice', numbers: 'practice',
 };
 const ROUTES = {
   '': renderHome, jlpt: renderJlpt, exam: renderExam, kana: renderKana, 'kana-quiz': renderKanaQuiz,
@@ -576,6 +585,16 @@ const ROUTES = {
   grammar: renderGrammar, phrases: renderPhrases, numbers: renderNumbers, settings: renderSettings,
   practice: renderPractice, listening: renderListening, reading: renderReading, conj: renderConj,
   particles: renderParticles, review: renderReview, stats: renderStats, manga: renderManga,
+  learn: renderLearn, clips: renderClips,
+};
+/* Onglet actif de la barre du bas (mobile) */
+const TAB_OF = {
+  jlpt: 'jlpt', exam: 'jlpt',
+  learn: 'learn', kana: 'learn', 'kana-quiz': 'learn', vocab: 'learn', flashcards: 'learn', 'vocab-quiz': 'learn',
+  kanji: 'learn', 'kanji-quiz': 'learn', grammar: 'learn', phrases: 'learn',
+  practice: 'practice', listening: 'practice', reading: 'practice', conj: 'practice', particles: 'practice',
+  review: 'practice', numbers: 'practice', manga: 'practice', clips: 'practice',
+  stats: 'stats', settings: 'stats',
 };
 
 function router() {
@@ -585,11 +604,12 @@ function router() {
   const params = new URLSearchParams(query || '');
   const fn = ROUTES[route] || renderHome;
   keyHandler = null;
+  if (routeCleanup) { const fnc = routeCleanup; routeCleanup = null; fnc(); }
   stopSpeech();
   const active = NAV_PARENT[route] ?? (ROUTES[route] ? route : '');
   $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === active));
-  const activeLink = $('.nav a.active');
-  if (activeLink && window.innerWidth <= 860) activeLink.scrollIntoView({ block: 'nearest', inline: 'center' });
+  const tab = TAB_OF[route] || (route === '' || !ROUTES[route] ? 'home' : 'home');
+  $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   view.innerHTML = '';
   fn(arg, params);
   window.scrollTo(0, 0);
@@ -640,6 +660,8 @@ function runQuiz(root, questions, opts) {
       </div>`;
     if (q.say && opts.autoSay) speak(q.say);
     if (q.onShow) q.onShow(root);
+    if (root === view) window.scrollTo(0, 0);
+    else if (i > 0 && root.getBoundingClientRect().top < 0) root.scrollIntoView({ block: 'start' });
 
     const fb = $('.feedback', root);
     const input = $('.type-input', root);
@@ -667,8 +689,13 @@ function runQuiz(root, questions, opts) {
       fb.innerHTML = `<div class="fb ${ok ? 'ok' : 'ko'}"><b>${ok ? 'Correct !' : 'Pas tout à fait…'}</b> <span>${q.reveal}</span></div>
         <button class="btn ${ok ? '' : 'primary'} next-btn">Continuer <kbd>Entrée</kbd></button>`;
       $('.next-btn', root).addEventListener('click', next);
+      if (navigator.vibrate) { try { navigator.vibrate(ok ? 12 : [30, 50, 30]); } catch (e) { /* ignoré */ } }
       if (ok && !opts.noAutoAdvance && q.section !== 'listen') answer.t = setTimeout(next, 900);
-      else $('.next-btn', root).focus();
+      else {
+        $('.next-btn', root).focus({ preventScroll: true });
+        const r = $('.next-btn', root).getBoundingClientRect();
+        if (r.bottom > window.innerHeight - 80) $('.next-btn', root).scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
     }
     function next() { clearTimeout(answer.t); i++; show(); }
 
@@ -1096,7 +1123,7 @@ function renderFlashcards(_, params) {
           <div class="fc-inner">
             <div class="fc-face fc-front">
               ${v.front(dirJp)}
-              <span class="muted small">Clique ou appuie sur Espace pour retourner</span>
+              <span class="muted small">${matchMedia('(hover: none)').matches ? 'Touche la carte pour la retourner' : 'Clique ou appuie sur Espace pour retourner'}</span>
             </div>
             <div class="fc-face fc-back">${v.back}</div>
           </div>
@@ -1106,6 +1133,7 @@ function renderFlashcards(_, params) {
           ${sayBtn(v.say)}
           <button class="btn good" id="good"><kbd>2</kbd> Je savais</button>
         </div>
+        <p class="swipe-hint muted small" id="swipeHint" hidden>Astuce : glisse la carte → « Je savais », ← « À revoir »</p>
       </div>`;
 
     if (dirJp && !v.id.startsWith('k:')) speak(v.say);
@@ -1114,9 +1142,34 @@ function renderFlashcards(_, params) {
       flipped = true;
       $('#card').classList.add('flipped');
       $('#grade').hidden = false;
+      $('#swipeHint').hidden = false;
       if (!dirJp || v.id.startsWith('k:')) speak(v.say);
     };
-    $('#card').addEventListener('click', flip);
+    /* Balayage : → je savais, ← à revoir (une fois la carte retournée) */
+    const card = $('#card');
+    let sx = null, dx = 0, moved = false;
+    card.addEventListener('pointerdown', (e) => { sx = e.clientX; dx = 0; moved = false; });
+    card.addEventListener('pointermove', (e) => {
+      if (sx === null || !flipped) return;
+      dx = e.clientX - sx;
+      if (Math.abs(dx) > 8) {
+        moved = true;
+        card.style.transform = `translateX(${dx}px) rotate(${dx / 28}deg)`;
+        card.classList.toggle('swipe-ok', dx > 70);
+        card.classList.toggle('swipe-ko', dx < -70);
+      }
+    });
+    const endSwipe = () => {
+      if (sx === null) return;
+      sx = null;
+      if (moved && Math.abs(dx) > 90) { grade(dx > 0); return; }
+      card.style.transform = '';
+      card.classList.remove('swipe-ok', 'swipe-ko');
+    };
+    card.addEventListener('pointerup', endSwipe);
+    card.addEventListener('pointercancel', endSwipe);
+    card.addEventListener('pointerleave', endSwipe);
+    card.addEventListener('click', () => { if (!moved) flip(); moved = false; });
     $('#dirBtn').addEventListener('click', () => { S.settings.cardDir = dirJp ? 'fr' : 'jp'; save(); show(); });
     $('#good').addEventListener('click', () => grade(true));
     $('#bad').addEventListener('click', () => grade(false));
@@ -1635,6 +1688,49 @@ function renderExam(lv) {
 }
 
 /* =========================================================
+   Apprendre (hub)
+   ========================================================= */
+function renderLearn(_, params) {
+  const lvl = pickLevel(params);
+  const st = levelStats(lvl);
+  const part = (k) => st.parts.find((p) => p.key === k) || { m: 0, t: 0 };
+  const hira = kanaMastery('hira'), kata = kanaMastery('kata');
+  const open = st.lessons.find((x) => !S.lessons[x.i]);
+  const vs = vocabStats();
+  const cards = [
+    { href: '#/kana', ic: 'あ', title: 'Kana', desc: 'Hiragana et katakana : les deux alphabets.', m: hira.m + kata.m, t: hira.t + kata.t,
+      go: hira.m / hira.t < 0.9 ? '#/kana-quiz?s=hira' : '#/kana-quiz?s=kata', goLabel: 'Quiz' },
+    { href: `#/vocab?lvl=${lvl}`, ic: '語', title: 'Vocabulaire', desc: vs.due ? `${vs.due} carte${vs.due > 1 ? 's' : ''} à réviser aujourd’hui.` : `Les mots du ${lvl}, en cartes à réviser.`, ...part('vocab'),
+      go: `#/flashcards?lvl=${lvl}`, goLabel: 'Cartes' },
+    { href: `#/grammar?lvl=${lvl}`, ic: '文', title: 'Grammaire', desc: open ? `Prochaine leçon : ${open.l.title}` : `Toute la grammaire du ${lvl} est validée.`, ...part('grammar'),
+      go: open ? `#/grammar/${open.i}` : `#/grammar?lvl=${lvl}`, goLabel: open ? 'Leçon' : 'Revoir' },
+    { href: `#/kanji?lvl=${lvl}`, ic: '漢', title: 'Kanji', desc: 'Sens, lectures, ordre des traits et tracé au doigt.', ...part('kanji'),
+      go: `#/flashcards?type=kanji&lvl=${lvl}`, goLabel: 'Cartes' },
+    { href: '#/phrases', ic: '話', title: 'Phrases utiles', desc: 'Les phrases de survie au Japon, à écouter.', m: null },
+  ];
+  view.innerHTML = `
+    <header class="page-head"><div>
+      <p class="eyebrow">学ぶ Apprendre · JLPT ${lvl}</p>
+      <h1>Apprendre</h1>
+      <p class="lead">Les bases de ton niveau actuel. Commence par le bouton de droite de chaque ligne.</p>
+    </div></header>
+    ${levelSeg('#/learn?', lvl)}
+    <ul class="learn-list">
+      ${cards.map((c) => `<li class="card learn-item">
+        <a class="learn-main" href="${c.href}">
+          <span class="path-n jp">${c.ic}</span>
+          <span class="path-body">
+            <span class="path-title"><b>${c.title}</b>${c.m !== null ? `<span class="muted tabnum small">${c.m} / ${c.t}</span>` : ''}</span>
+            <span class="muted small">${esc(c.desc)}</span>
+            ${c.m !== null ? `<span class="bar"><span style="width:${pct(c.m, c.t)}%"></span></span>` : ''}
+          </span>
+        </a>
+        ${c.go ? `<a class="btn primary learn-go" href="${c.go}">${c.goLabel} →</a>` : ''}
+      </li>`).join('')}
+    </ul>`;
+}
+
+/* =========================================================
    Entraînement (hub)
    ========================================================= */
 function renderPractice() {
@@ -1642,6 +1738,7 @@ function renderPractice() {
   const mc = mistakeCount();
   const cards = [
     { href: '#/review', ic: '誤', title: 'Carnet d’erreurs', desc: mc ? `${mc} point${mc > 1 ? 's' : ''} à retravailler. Chaque bonne réponse le retire du carnet.` : 'Vide pour l’instant : tes erreurs des quiz et examens viendront ici.', badge: mc || '' },
+    { href: '#/clips', ic: '動', title: 'Clips vidéo', desc: 'Un fil façon TikTok : de petites scènes animées et doublées en japonais. Touche un mot pour sa traduction, glisse pour la suite.', badge: CLIPS.filter((c) => !(S.clips[c.id] || {}).seen).length ? `${CLIPS.filter((c) => !(S.clips[c.id] || {}).seen).length} nouveaux` : '' },
     { href: `#/listening?lvl=${tl}`, ic: '聴', title: 'Écoute', desc: 'Des dialogues lus à deux voix, avec une question comme au JLPT.' },
     { href: `#/manga?lvl=${MANGA.some((m) => m.level === tl) ? tl : 'N5'}`, ic: '漫', title: 'Mangas', desc: 'De petites BD en 4 cases (yonkoma) : touche une bulle pour l’entendre et voir sa traduction.' },
     { href: `#/reading?lvl=${tl}`, ic: '読', title: 'Lecture', desc: 'De courts textes avec lecture des kanji affichable, et des questions de compréhension.' },
@@ -1977,7 +2074,7 @@ function renderMangaStory(m) {
       <p class="eyebrow">漫画 Manga · JLPT ${m.level} ${S.manga[m.id] ? '· <span class="tag ok">compris</span>' : ''}</p>
       <h1>${esc(m.title)}</h1>
     </div>
-    <div class="head-actions">
+    <div class="head-actions m-tools">
       <button class="btn" id="furi">${furi() ? 'Masquer' : 'Afficher'} les lectures</button>
       <button class="btn" id="tr">Toutes les traductions</button>
       <button class="btn" id="bw">${S.settings.mangaBW ? 'En couleur' : 'Noir & blanc'}</button>
@@ -2289,6 +2386,19 @@ function renderSettings() {
         <div class="row"><span class="muted small">Heure du rappel</span>
           <input type="time" id="remTime" class="select" value="${String(st.reminder.h).padStart(2, '0')}:${String(st.reminder.m).padStart(2, '0')}"></div>
       </div>` : ''}
+      ${NATIVE && NATIVE.setQuiz ? `
+      <div class="field">
+        <div class="row space">
+          <label for="nqOn">Quiz express en notification<span class="muted small block">Une question arrive, même téléphone verrouillé : réponds avec les 3 boutons, sans ouvrir l'app. Tes réponses comptent (XP, série, cartes, carnet d'erreurs).</span></label>
+          <input type="checkbox" id="nqOn" class="switch" ${st.notifQuiz.on ? 'checked' : ''}>
+        </div>
+        <label class="muted small">Une question toutes les…</label>
+        <div class="seg" id="nqEvery">${[[1, '1 min (test)'], [30, '30 min'], [60, '1 h'], [120, '2 h'], [240, '4 h']].map(([v, l]) => `<button data-v="${v}" class="${st.notifQuiz.every === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <div class="row space"><label for="nqNight" class="small">Pause la nuit (22 h – 8 h)<span class="muted small block">Ignorée en mode test « 1 min ».</span></label>
+          <input type="checkbox" id="nqNight" class="switch" ${st.notifQuiz.night ? 'checked' : ''}></div>
+        <div class="row"><button class="btn" id="nqNow">Envoyer une question maintenant</button></div>
+        ${NATIVE.quizInfo ? '<div id="nqDiag" class="muted small"></div>' : ''}
+      </div>` : ''}
       <div class="field">
         <label for="goal">Objectif quotidien</label>
         <div class="seg" id="goalSeg">${[[20, 'Tranquille · 20 XP'], [50, 'Sérieux · 50 XP'], [100, 'Intense · 100 XP']].map(([v, l]) => `<button data-v="${v}" class="${st.goal === v ? 'on' : ''}">${l}</button>`).join('')}</div>
@@ -2341,6 +2451,23 @@ function renderSettings() {
     $('#remOn').addEventListener('change', applyReminder);
     $('#remTime').addEventListener('change', applyReminder);
   }
+  if ($('#nqOn')) {
+    const applyQuiz = () => {
+      save(); pushNotifPool();
+      const q = st.notifQuiz;
+      NATIVE.setQuiz(q.on, q.every, q.night);
+      if (q.on) toast(q.every === 1 ? 'Quiz activé : une question chaque minute (test)' : 'Quiz express activé');
+    };
+    $('#nqOn').addEventListener('change', (e) => { st.notifQuiz.on = e.target.checked; applyQuiz(); });
+    $('#nqNight').addEventListener('change', (e) => { st.notifQuiz.night = e.target.checked; applyQuiz(); });
+    $$('#nqEvery button').forEach((b) => b.addEventListener('click', () => {
+      st.notifQuiz.every = +b.dataset.v;
+      $$('#nqEvery button').forEach((x) => x.classList.toggle('on', x === b));
+      applyQuiz();
+    }));
+    $('#nqNow').addEventListener('click', () => { pushNotifPool(); NATIVE.quizNow(); toast('Question envoyée — regarde tes notifications'); setTimeout(showQuizDiag, 500); });
+    showQuizDiag();
+  }
   const seg = (id, key, cast) => $$(`#${id} button`).forEach((b) => b.addEventListener('click', () => {
     st[key] = cast(b.dataset.v); save(); applySettings(); updateSideStats();
     $$(`#${id} button`).forEach((x) => x.classList.toggle('on', x === b));
@@ -2378,15 +2505,507 @@ function renderSettings() {
     if (!confirm('Effacer toute ta progression ? Cette action est définitive.')) return;
     S = defaultState(); save(); applySettings();
     if (NATIVE && NATIVE.setReminder) NATIVE.setReminder(false, 19, 0);
+    if (NATIVE && NATIVE.setQuiz) NATIVE.setQuiz(false, 1, true);
     toast('Progression réinitialisée'); router();
   });
 }
+
+/* =========================================================
+   Clips : feed vertical façon TikTok de petites scènes animées et doublées
+   ========================================================= */
+const CLIP_SUBS = { both: 'JP + FR', jp: 'JP', none: 'Aucun' };
+const clipPlainKanji = (s) => s.replace(RUBY_RE, '$1');
+const clipLineText = (l) => l.toks.map((t) => clipPlainKanji(t.s)).join('');
+const clipPitch = (who) => PITCH[(MANGA_CAST[who] || {}).voice] || 1;
+const clipName = (c, who) => `${c.cast.some((x) => x[0] === who) ? '' : '📞 '}${(c.roles && c.roles[who]) || (MANGA_CAST[who] || {}).name || who}`;
+const CLIP_HANDLE = { yuki: 'yuki', ken: 'ken', sensei: 'tanaka.sensei', mama: 'maman.de.yuki', staff: 'staff', tama: 'tama.le.chat' };
+const clipHandle = (c) => c.cast.map((x) => `@${(c.roles && c.roles[x[0]]) ? c.roles[x[0]].replace(/^(Le |La |L’)/, '').toLowerCase().replace(/\s+/g, '.') : CLIP_HANDLE[x[0]]}`).join(' · ');
+const isPunct = (s) => /^[、。！？…「」・ー\s!?]+$/.test(s);
+const moraCount = (s) => rubyPlain(s).replace(/[、。！？…「」\s!?]/g, '').replace(/[ゃゅょャュョァィゥェォ]/g, '').length;
+const playClipAudio = (c) => speakSequence(c.lines.map((l) => [(MANGA_CAST[l[0]] || {}).voice || 'N', clipLineText(l)]));
+function qClip(c) {
+  const [q, opts, a] = c.q;
+  const { options, answer } = shuffleFixed(opts, a);
+  return {
+    mk: `cl:${c.id}`, section: 'listen', label: `動画 Clip · ${esc(c.title)}`,
+    prompt: `<div class="listen-box"><button class="play-btn" data-clip="${c.id}">${ICON_SOUND}<span>Écouter la scène</span></button>
+      <p class="muted small">${esc(q)}</p></div>`,
+    onShow: () => playClipAudio(c),
+    options: options.map(esc), answer,
+    onResult: (ok) => { S.clips[c.id] = { ...(S.clips[c.id] || {}), seen: true, ok: ok || (S.clips[c.id] || {}).ok }; save(); },
+    reveal: `Réponse : <b>${esc(opts[a])}</b><details class="transcript"><summary>Voir la transcription</summary><ol>${c.lines.map((l) => `<li><span><b class="small">${esc(clipName(c, l[0]))}</b><br><span class="jp">${rubyHTML(l.toks.map((t) => t.s).join(''))}</span><br><span class="muted small">${esc(l[2])}</span></span></li>`).join('')}</ol></details>`,
+    review: `${esc(c.title)} : ${esc(q)} → ${esc(opts[a])}`,
+  };
+}
+
+/* Voix d'une réplique, avec événements début/fin (Android : speakId, navigateur : SpeechSynthesis) */
+let clipTts = null; // { id, start(), done() }
+window.__ttsEvent = (kind, id) => { if (clipTts && clipTts.id === id && clipTts[kind]) clipTts[kind](); };
+function clipSpeak(text, pitch, rate, id) {
+  if (NATIVE && NATIVE.speakId) { NATIVE.speakId(text, rate, pitch, id); return true; }
+  if (NATIVE) { NATIVE.speak(text, rate); return false; }
+  if (!('speechSynthesis' in window)) return false;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'ja-JP'; if (jaVoice) u.voice = jaVoice;
+  u.rate = rate; u.pitch = pitch;
+  u.onstart = () => window.__ttsEvent('start', id);
+  u.onend = () => window.__ttsEvent('done', id);
+  u.onerror = () => window.__ttsEvent('done', id);
+  speechSynthesis.speak(u);
+  return true;
+}
+
+function clipSceneSVG(c, uid) {
+  return `<svg viewBox="0 0 300 200" class="clip-art" aria-hidden="true">${mBackground(c.bg, uid)}
+    <g class="fxb">${mFxBack(c.fx)}</g>
+    ${c.cast.map(([who, x, expr, prop, pose], k) => `<g class="who" data-k="${k}">${mChar(who, x, expr, prop, pose)}</g>`).join('')}
+    <g class="fxf">${mFxFront(c.fx)}</g></svg>`;
+}
+
+function clipOrder(tab) {
+  if (tab !== 'fy') return CLIPS.filter((c) => c.level === tab);
+  const tl = targetLevel() || 'N1';
+  const ti = LEVEL_IDS.indexOf(tl);
+  const rank = (c) => {
+    const li = LEVEL_IDS.indexOf(c.level), seen = (S.clips[c.id] || {}).seen;
+    const base = li === ti ? 0 : li < ti ? 1 : 2;
+    return (seen ? 3 : 0) + base + Math.random() * 0.9;
+  };
+  return CLIPS.filter((c) => LEVEL_IDS.indexOf(c.level) <= ti + 1).map((c) => [rank(c), c]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+}
+
+function renderClips(arg, params) {
+  const tab = LEVEL_IDS.includes(params.get('lvl')) ? params.get('lvl') : 'fy';
+  let list = clipOrder(tab);
+  const first = CLIPS.find((c) => c.id === arg);
+  if (first) list = [first, ...list.filter((c) => c !== first)];
+  const st = S.settings;
+  document.body.classList.add('clips-on');
+  view.innerHTML = `
+    <div class="clips" id="clips">
+      <div class="clips-top">
+        <a class="clips-x" href="#/practice" aria-label="Fermer">✕</a>
+        <nav class="clips-tabs">${[['fy', 'Pour toi'], ...LEVEL_IDS.filter((id) => CLIPS.some((c) => c.level === id)).map((id) => [id, id])].map(([id, l]) =>
+          `<a href="#/clips${id === 'fy' ? '' : `?lvl=${id}`}" class="${tab === id ? 'on' : ''}">${l}</a>`).join('')}</nav>
+      </div>
+      <div class="clips-feed" id="feed">
+        ${list.map((c, i) => `
+        <section class="clip" data-i="${i}" data-id="${c.id}">
+          <div class="clip-stage">
+            <div class="clip-screen">${clipSceneSVG(c, `cl${i}`)}<div class="clip-sfx"></div><div class="clip-paused" hidden>▶</div><div class="clip-heart"></div></div>
+          </div>
+          <div class="clip-subs"><div class="clip-who"></div><div class="clip-jp jp"></div><div class="clip-fr"></div></div>
+          <div class="clip-meta">
+            <div class="clip-bars">${c.lines.map(() => '<i><b></b></i>').join('')}</div>
+            <b>${esc(clipHandle(c))}</b>
+            <span>${esc(c.title)} <span class="clip-tag">${esc(c.tag)}</span> <span class="clip-lv">${c.level}</span></span>
+          </div>
+          <div class="clip-rail">
+            <button data-act="like" class="${S.clipLikes[c.id] ? 'on' : ''}" aria-label="J’aime"><span>♥</span><small>J’aime</small></button>
+            <button data-act="slow" aria-label="Ralentir"><span>🐢</span><small>Lent</small></button>
+            <button data-act="subs" aria-label="Sous-titres"><span class="jp">字</span><small class="subs-l">${CLIP_SUBS[st.clipSubs]}</small></button>
+            <button data-act="replay" aria-label="Rejouer"><span>↻</span><small>Rejouer</small></button>
+            <button data-act="quiz" aria-label="Question"><span>?</span><small>Quiz</small></button>
+          </div>
+          <div class="clip-pop" hidden></div>
+          <div class="clip-quiz" hidden></div>
+        </section>`).join('')}
+        <section class="clip clip-end">
+          <div class="clip-end-in">
+            <div class="jp" style="font-size:3rem">お疲れさま！</div>
+            <p>Tu as vu tous les clips de ce fil.</p>
+            <p class="muted" id="clipScore"></p>
+            <div class="row wrap" style="justify-content:center">
+              <a class="btn primary" href="#/clips${tab === 'fy' ? '' : `?lvl=${tab}`}">Recommencer</a>
+              <a class="btn" href="#/practice">Autres exercices</a>
+            </div>
+          </div>
+        </section>
+      </div>
+      ${st.clipHint ? '' : '<div class="clips-hint" id="clipHint"><span>☝️</span>Glisse vers le haut pour la vidéo suivante<br><small>Touche l’image : pause · double-touche : j’aime · touche un mot : traduction</small></div>'}
+    </div>`;
+
+  const feed = $('#feed');
+  const sections = $$('.clip[data-id]', feed);
+  let current = null; // lecteur actif
+  const players = sections.map((sec, i) => clipPlayer(sec, list[i]));
+  const hint = $('#clipHint');
+  if (hint) hint.addEventListener('click', () => { hint.remove(); st.clipHint = true; save(); });
+
+  const io = new IntersectionObserver((entries) => {
+    entries.forEach((e) => {
+      if (!e.isIntersecting || e.intersectionRatio < 0.6) return;
+      const i = +e.target.dataset.i;
+      const p = Number.isNaN(i) ? null : players[i];
+      if (current && current !== p) current.stop();
+      current = p;
+      if (p) p.start();
+      else {
+        const done = list.filter((c) => (S.clips[c.id] || {}).ok).length;
+        $('#clipScore').textContent = `${done} / ${list.length} questions réussies dans ce fil.`;
+      }
+      if (hint && i > 0) { hint.remove(); st.clipHint = true; save(); }
+    });
+  }, { root: feed, threshold: [0.6] });
+  [...sections, $('.clip-end', feed)].forEach((s) => io.observe(s));
+
+  const go = (d) => {
+    const all = $$('.clip', feed);
+    const idx = Math.round(feed.scrollTop / feed.clientHeight);
+    const to = Math.max(0, Math.min(all.length - 1, idx + d));
+    feed.scrollTo({ top: to * feed.clientHeight, behavior: 'smooth' });
+  };
+  feed.addEventListener('clipnext', () => go(1));
+  keyHandler = (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); go(1); }
+    else if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); go(-1); }
+    else if (e.key === ' ' && current) { e.preventDefault(); current.toggle(); }
+    else if (e.key === 'Escape') location.hash = '#/practice';
+  };
+  routeCleanup = () => {
+    io.disconnect();
+    if (current) current.stop();
+    clipTts = null;
+    document.body.classList.remove('clips-on');
+  };
+}
+
+/* Un clip : lecture réplique par réplique, bouche animée, karaoké, mots touchables, question finale */
+function clipPlayer(sec, c) {
+  const st = S.settings;
+  const svg = $('svg', sec);
+  const jpEl = $('.clip-jp', sec), frEl = $('.clip-fr', sec), whoEl = $('.clip-who', sec);
+  const bars = $$('.clip-bars i', sec);
+  const pausedEl = $('.clip-paused', sec), sfxEl = $('.clip-sfx', sec), pop = $('.clip-pop', sec), quiz = $('.clip-quiz', sec);
+  const exprNow = c.cast.map((x) => x[2] || 'n');
+  let line = 0, playing = false, timers = [], seq = 0, slow = false, finished = false;
+
+  const later = (fn, ms) => { const t = setTimeout(fn, ms); timers.push(t); return t; };
+  const clearTimers = () => { timers.forEach(clearTimeout); timers.forEach(clearInterval); timers = []; };
+  const charG = (k) => $(`.who[data-k="${k}"]`, svg);
+  const drawChar = (k, expr) => { const [who, x, , prop, pose] = c.cast[k]; charG(k).innerHTML = mChar(who, x, expr, prop, pose); };
+  const subsMode = () => st.clipSubs;
+  const applySubs = () => {
+    sec.classList.toggle('subs-jp', subsMode() === 'jp');
+    sec.classList.toggle('subs-none', subsMode() === 'none' && !finished);
+  };
+  applySubs();
+
+  function showLine(i) {
+    const l = c.lines[i];
+    whoEl.textContent = clipName(c, l[0]);
+    jpEl.innerHTML = l.toks.map((t, k) => (isPunct(t.s) ? `<span class="tk p" data-k="${k}">${esc(t.s)}</span>`
+      : `<span class="tk${t.g ? ' g' : ''}" data-k="${k}">${rubyHTML(t.s)}</span>`)).join('');
+    frEl.textContent = l[2];
+  }
+  function setBars(i, ms) {
+    bars.forEach((b, k) => {
+      const fill = b.firstChild;
+      fill.style.transition = 'none';
+      fill.style.width = k < i ? '100%' : '0%';
+    });
+    if (bars[i] && ms) { const f = bars[i].firstChild; void f.offsetWidth; f.style.transition = `width ${ms}ms linear`; f.style.width = '100%'; }
+  }
+  function applyFx(opt) {
+    if (!opt) return;
+    if (opt.fx) { $('.fxb', svg).innerHTML = mFxBack(opt.fx); $('.fxf', svg).innerHTML = mFxFront(opt.fx); }
+    if (opt.sfx) { sfxEl.textContent = opt.sfx; sfxEl.classList.remove('pop'); void sfxEl.offsetWidth; sfxEl.classList.add('pop'); }
+  }
+
+  function playLine(i) {
+    clearTimers();
+    if (i >= c.lines.length) { finish(); return; }
+    line = i;
+    const l = c.lines[i];
+    const [who, , , expr, opt] = l;
+    const k = c.cast.findIndex((x) => x[0] === who);
+    showLine(i);
+    applyFx(opt);
+    const rate = st.rate * (slow ? 0.7 : 1);
+    const toks = l.toks.map((t) => (isPunct(t.s) ? 1.6 : Math.max(1, moraCount(t.s))));
+    const total = toks.reduce((a, b) => a + b, 0);
+    const est = Math.round((total * 125 + 350) / rate);
+    const id = `cl${++seq}`;
+    let started = false, ended = false;
+    const tkEls = $$('.tk', jpEl);
+
+    const begin = () => {
+      if (started || ended) return;
+      started = true;
+      setBars(i, est);
+      if (k >= 0) {
+        charG(k).classList.add('speaking');
+        const talky = !expr || expr === 'talk' || expr === 'n';
+        if (talky) {
+          let open = false;
+          timers.push(setInterval(() => { open = !open; drawChar(k, open ? 'talk' : 'n'); }, 150));
+        } else drawChar(k, expr);
+      }
+      let acc = 0;
+      toks.forEach((w, n) => { later(() => { tkEls.forEach((el, m) => el.classList.toggle('on', m === n)); for (let m = 0; m < n; m++) tkEls[m].classList.add('done'); }, (acc / total) * est); acc += w; });
+      later(end, est * 1.6 + 2500); // sécurité si la fin de la voix n'arrive jamais
+    };
+    const end = () => {
+      if (ended) return;
+      if (!started) begin();
+      ended = true;
+      clearTimers();
+      clipTts = null;
+      tkEls.forEach((el) => { el.classList.remove('on'); el.classList.add('done'); });
+      setBars(i + 1, 0);
+      if (k >= 0) {
+        charG(k).classList.remove('speaking');
+        exprNow[k] = (!expr || expr === 'talk') ? (c.cast[k][2] || 'n') : expr;
+        drawChar(k, exprNow[k]);
+      }
+      later(() => { if (playing) playLine(i + 1); }, slow ? 900 : 600);
+    };
+    clipTts = { id, start: begin, done: end };
+    const voiced = clipSpeak(clipLineText(l), clipPitch(who), rate, id);
+    if (!voiced) { begin(); later(end, est + 300); } else later(begin, 1200); // pas d'événement de début : on démarre quand même
+  }
+
+  function finish() {
+    playing = false;
+    finished = true;
+    applySubs();
+    setBars(c.lines.length, 0);
+    S.clips[c.id] = { ...(S.clips[c.id] || {}), seen: true };
+    save();
+    showQuiz();
+  }
+
+  function showQuiz() {
+    const [q, opts, a] = c.q;
+    const { options, answer } = shuffleFixed(opts, a);
+    quiz.hidden = false;
+    quiz.innerHTML = `<p class="clip-q-l">Question</p><p class="clip-q">${esc(q)}</p>
+      <div class="clip-opts">${options.map((o, n) => `<button class="clip-opt" data-n="${n}">${esc(o)}</button>`).join('')}</div>`;
+    $$('.clip-opt', quiz).forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const ok = +b.dataset.n === answer;
+      $$('.clip-opt', quiz).forEach((x, n) => { x.disabled = true; x.classList.toggle('right', n === answer); });
+      if (!ok) b.classList.add('wrong');
+      const rec = S.clips[c.id] || {};
+      const firstWin = ok && !rec.ok;
+      S.clips[c.id] = { ...rec, seen: true, ok: rec.ok || ok };
+      if (ok) { resolveMistake(`cl:${c.id}`); addXP(firstWin ? 5 : 1); } else addMistake(`cl:${c.id}`);
+      save();
+      if (navigator.vibrate) navigator.vibrate(ok ? 12 : [30, 50, 30]);
+      quiz.insertAdjacentHTML('beforeend', `
+        <p class="clip-res ${ok ? 'ok' : 'ko'}">${ok ? `✓ 正解！ ${firstWin ? '+5 XP' : '+1 XP'}` : `✗ C’était : ${esc(opts[a])}`}</p>
+        <details class="clip-tr"><summary>Transcription et traduction</summary>${c.lines.map((l) => `<p><b>${esc(clipName(c, l[0]))}</b> <span class="jp">${rubyHTML(l.toks.map((t) => t.s).join(''))}</span><br><span class="muted">${esc(l[2])}</span></p>`).join('')}</details>
+        <div class="clip-q-btns"><button class="btn" data-q="again">↻ Revoir</button><button class="btn primary" data-q="next">Suivant ↓</button></div>`);
+      $('[data-q="again"]', quiz).addEventListener('click', (ev) => { ev.stopPropagation(); restart(); });
+      $('[data-q="next"]', quiz).addEventListener('click', (ev) => { ev.stopPropagation(); sec.parentNode.dispatchEvent(new Event('clipnext')); });
+    }));
+  }
+
+  function restart() {
+    stop();
+    quiz.hidden = true; quiz.innerHTML = '';
+    finished = false; applySubs();
+    c.cast.forEach((x, k) => { exprNow[k] = x[2] || 'n'; drawChar(k, exprNow[k]); });
+    $('.fxb', svg).innerHTML = mFxBack(c.fx); $('.fxf', svg).innerHTML = mFxFront(c.fx);
+    start();
+  }
+  function start() {
+    closePop();
+    if (finished) { if (quiz.hidden) showQuiz(); return; }
+    if (playing) return;
+    playing = true; pausedEl.hidden = true;
+    playLine(line);
+  }
+  function stop() {
+    playing = false;
+    clearTimers();
+    clipTts = null;
+    stopSpeech();
+    $$('.who.speaking', svg).forEach((g) => g.classList.remove('speaking'));
+    c.cast.forEach((x, k) => drawChar(k, exprNow[k]));
+  }
+  function pause() { if (!playing) return; stop(); pausedEl.hidden = false; }
+  function toggle() { if (finished) return; if (playing) pause(); else start(); }
+
+  /* Toucher l'image : pause ; double-toucher : j'aime */
+  let lastTap = 0, tapT = null;
+  $('.clip-stage', sec).addEventListener('click', () => {
+    const now = Date.now();
+    if (now - lastTap < 300) { clearTimeout(tapT); lastTap = 0; like(true); return; }
+    lastTap = now;
+    tapT = setTimeout(() => { if (pop.hidden) toggle(); else closePop(); }, 280);
+  });
+  function like(force) {
+    const on = force ? true : !S.clipLikes[c.id];
+    if (on) S.clipLikes[c.id] = true; else delete S.clipLikes[c.id];
+    save();
+    $('[data-act="like"]', sec).classList.toggle('on', on);
+    if (force) { const h = $('.clip-heart', sec); h.classList.remove('go'); void h.offsetWidth; h.classList.add('go'); }
+  }
+
+  /* Rail d'actions */
+  $('.clip-rail', sec).addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    const act = b.dataset.act;
+    if (act === 'like') like(false);
+    else if (act === 'slow') { slow = !slow; b.classList.toggle('on', slow); toast(slow ? '🐢 Voix ralentie' : 'Vitesse normale'); if (playing) playLine(line); }
+    else if (act === 'subs') {
+      st.clipSubs = { both: 'jp', jp: 'none', none: 'both' }[st.clipSubs] || 'both'; save();
+      $$('.subs-l').forEach((x) => { x.textContent = CLIP_SUBS[st.clipSubs]; });
+      $$('.clip').forEach((s) => { s.classList.toggle('subs-jp', st.clipSubs === 'jp'); if (!s.querySelector('.clip-quiz:not([hidden])')) s.classList.toggle('subs-none', st.clipSubs === 'none'); });
+      toast(st.clipSubs === 'none' ? 'Sans sous-titres : écoute seulement !' : `Sous-titres : ${CLIP_SUBS[st.clipSubs]}`);
+    } else if (act === 'replay') restart();
+    else if (act === 'quiz') { stop(); finished = true; applySubs(); if (quiz.hidden) showQuiz(); }
+  });
+
+  /* Toucher un mot : lecture, traduction, ajout aux cartes */
+  let wasPlaying = false;
+  function closePop() { if (pop.hidden) return; pop.hidden = true; if (wasPlaying && !finished) start(); wasPlaying = false; }
+  jpEl.addEventListener('click', (e) => {
+    const el = e.target.closest('.tk:not(.p)'); if (!el) return;
+    e.stopPropagation();
+    const t = c.lines[line].toks[+el.dataset.k];
+    if (!t) return;
+    wasPlaying = wasPlaying || playing;
+    if (playing) { stop(); pausedEl.hidden = true; }
+    const plainK = clipPlainKanji(t.s).replace(/[、。！？…]/g, ''), reading = rubyPlain(t.s).replace(/[、。！？…]/g, '');
+    const v = VOCAB.find((x) => x.jp === plainK || (x.kana === reading && x.jp === x.kana) || x.jp === reading);
+    pop.hidden = false;
+    pop.innerHTML = `<button class="clip-pop-x" aria-label="Fermer">✕</button>
+      <div class="clip-pop-w jp">${rubyHTML(t.s)}</div>
+      ${reading !== plainK ? `<div class="clip-pop-r jp">${esc(reading)}</div>` : ''}
+      <div class="clip-pop-g">${t.g ? esc(t.g) : '<span class="muted">particule / ponctuation</span>'}</div>
+      <div class="row wrap">
+        <button class="btn small" data-w="say">🔊 Écouter</button>
+        ${v ? (S.vocab[v.id] ? '<span class="tag">Déjà dans tes cartes</span>' : '<button class="btn small primary" data-w="add">＋ Ajouter aux cartes</button>') : ''}
+      </div>`;
+    $('.clip-pop-x', pop).addEventListener('click', (ev) => { ev.stopPropagation(); closePop(); });
+    $('[data-w="say"]', pop).addEventListener('click', (ev) => { ev.stopPropagation(); speak(reading); });
+    const add = $('[data-w="add"]', pop);
+    if (add) add.addEventListener('click', (ev) => { ev.stopPropagation(); S.vocab[v.id] = { box: 0, due: todayStr() }; save(); add.outerHTML = '<span class="tag">Ajouté ✓</span>'; toast(`${v.jp} ajouté à tes cartes`); });
+  });
+  pop.addEventListener('click', (e) => e.stopPropagation());
+  $('.clip-subs', sec).addEventListener('click', (e) => { if (!e.target.closest('.tk')) closePop(); });
+
+  return { start, stop, toggle };
+}
+
+/* =========================================================
+   Quiz express en notification (Android)
+   L'app prépare des questions à 3 choix ; le téléphone les pose
+   dans les notifications et garde les réponses jusqu'au retour dans l'app.
+   ========================================================= */
+const shortFr = (fr) => fr.split(/\s*[,;/(]\s*/)[0].trim() || fr;
+function notifQuestion(kind, item, lv) {
+  const three = (correct, pool) => makeOptions(correct, pool, 3);
+  const jpOf = (v) => (v.jp === v.kana ? v.jp : `${v.jp}（${v.kana}）`);
+  if (kind === 'meaning' || kind === 'say') {
+    const v = item;
+    const same = VOCAB.filter((x) => x.cat === v.cat && x.id !== v.id);
+    const near = same.length >= 2 ? same : VOCAB.filter((x) => x.level === v.level && x.id !== v.id);
+    if (kind === 'meaning') {
+      const { options, answer } = three(shortFr(v.fr), near.map((x) => shortFr(x.fr)));
+      return { k: `v:${v.id}`, l: 'Que veut dire ce mot ?', q: jpOf(v), o: options, a: answer, x: `${jpOf(v)} = ${v.fr}`, lv };
+    }
+    const { options, answer } = three(v.kana, near.map((x) => x.kana));
+    return { k: `v:${v.id}`, l: 'Comment dit-on en japonais ?', q: `« ${v.fr} »`, o: options, a: answer, x: `${v.fr} = ${jpOf(v)}`, lv };
+  }
+  if (kind === 'reading') {
+    const v = item;
+    const pool = VOCAB.filter((w) => w.jp !== w.kana && w.level === v.level && w.id !== v.id).map((w) => w.kana);
+    const { options, answer } = three(v.kana, pool);
+    return { k: `r:${v.id}`, l: 'Comment se lit ce mot ?', q: v.jp, o: options, a: answer, x: `${v.jp} se lit ${v.kana} (${v.fr})`, lv };
+  }
+  const k = item; // kanji
+  const { options, answer } = three(shortFr(k.fr), KANJI.filter((x) => x.level === k.level && x.k !== k.k).map((x) => shortFr(x.fr)));
+  return { k: `k:${k.k}`, l: 'Que signifie ce kanji ?', q: k.k, o: options, a: answer,
+    x: `${k.k} = ${k.fr} · ex : ${k.ex[0][0]}（${k.ex[0][1]}） ${k.ex[0][2]}`, lv };
+}
+function pushNotifPool() {
+  if (!NATIVE || !NATIVE.setQuizPool) return;
+  const lv = targetLevel() || 'N1';
+  const upTo = LEVEL_IDS.slice(0, LEVEL_IDS.indexOf(lv) + 1);
+  const t = todayStr();
+  // Priorité : erreurs et mots à réviser, puis mots déjà vus, puis nouveaux mots du niveau visé
+  const rank = (v) => (S.mistakes[`v:${v.id}`] || S.mistakes[`r:${v.id}`] ? 0 : (S.vocab[v.id] && S.vocab[v.id].due <= t) ? 1
+    : S.vocab[v.id] ? 2 : v.level === lv ? 3 : 4) + Math.random();
+  const words = VOCAB.filter((v) => upTo.includes(v.level)).map((v) => [rank(v), v]).sort((a, b) => a[0] - b[0]).slice(0, 70).map((x) => x[1]);
+  const kanji = sample(KANJI.filter((k) => upTo.includes(k.level) && k.ex && k.ex[0]), 20);
+  const qs = [];
+  words.forEach((v, i) => {
+    const kind = v.jp !== v.kana && i % 4 === 1 ? 'reading' : i % 4 === 3 ? 'say' : 'meaning';
+    qs.push(notifQuestion(kind, v, v.level));
+  });
+  kanji.forEach((k) => qs.push(notifQuestion('kanji', k, k.level)));
+  try { NATIVE.setQuizPool(JSON.stringify(shuffle(qs).filter((q) => q.o.length === 3))); } catch (e) { /* pas grave */ }
+}
+/* Diagnostic du quiz (Réglages) : dernière question envoyée et réglages Android qui l'empêchent de s'afficher */
+function showQuizDiag() {
+  const box = $('#nqDiag');
+  if (!box || !NATIVE.quizInfo) return;
+  let i = {};
+  try { i = JSON.parse(NATIVE.quizInfo()); } catch (e) { return; }
+  const ago = (ms) => {
+    if (!ms) return 'jamais';
+    const m = Math.round((Date.now() - ms) / 60000);
+    return m < 1 ? "à l'instant" : m < 60 ? `il y a ${m} min` : `il y a ${Math.round(m / 60)} h`;
+  };
+  const line = (ok, txt, btn) => `<li>${ok ? '✅' : '⚠️'} ${txt}${!ok && btn ? ` ${btn}` : ''}</li>`;
+  box.innerHTML = `<ul class="plain-list" style="margin:.5rem 0 0;padding:0;list-style:none;display:grid;gap:.35rem">
+    <li>🕒 Dernière question envoyée : <b>${ago(i.lastAsk)}</b></li>
+    ${line(i.notif, i.notif ? 'Notifications autorisées' : 'Notifications bloquées', '<button class="btn small" id="nqNotif">Autoriser</button>')}
+    ${line(i.popup, i.popup ? 'Affichage en pop-up activé' : 'Pop-up désactivé pour le quiz', '<button class="btn small" id="nqNotif2">Réglages</button>')}
+    ${line(i.battery, i.battery ? "Pas de mise en veille de l'app" : "Android peut endormir l'app (questions en retard ou bloquées, écran éteint)", '<button class="btn small" id="nqBat">Corriger</button>')}
+  </ul>`;
+  ['#nqNotif', '#nqNotif2'].forEach((s) => { if ($(s)) $(s).addEventListener('click', () => NATIVE.openNotifSettings()); });
+  if ($('#nqBat')) $('#nqBat').addEventListener('click', () => NATIVE.askBatteryExemption());
+}
+/* Reprend les réponses données depuis les notifications */
+window.syncNotifQuiz = function syncNotifQuiz() {
+  if (!NATIVE || !NATIVE.takeQuizResults) return;
+  showQuizDiag(); // retour dans l'app depuis les réglages Android : on rafraîchit
+  let res = [];
+  try { res = JSON.parse(NATIVE.takeQuizResults()) || []; } catch (e) { return; }
+  if (!res.length) return;
+  const t = todayStr();
+  let good = 0;
+  res.forEach((r) => {
+    const cut = r.k.indexOf(':');
+    const type = r.k.slice(0, cut), id = r.k.slice(cut + 1);
+    if (type === 'v' || type === 'r') {
+      const rec = S.vocab[id] || { box: 0, due: t };
+      if (r.ok) { if (rec.due <= t) { rec.box = Math.min(rec.box + 1, INTERVALS.length - 1); rec.due = addDays(INTERVALS[rec.box]); } }
+      else { rec.box = 0; rec.due = t; }
+      S.vocab[id] = rec;
+    } else if (type === 'k') recordStat(S.kanji, id, r.ok);
+    if (r.ok) { good++; resolveMistake(r.k); } else addMistake(r.k);
+    // XP et série comptés au jour de la réponse
+    if (r.ok) S.history[r.d] = (S.history[r.d] || 0) + 1;
+    if (!S.streak.last || r.d > S.streak.last) {
+      const prev = new Date(r.d + 'T12:00:00'); prev.setDate(prev.getDate() - 1);
+      S.streak.count = S.streak.last === fmtDate(prev) ? S.streak.count + 1 : 1;
+      S.streak.last = r.d;
+    }
+  });
+  const goodToday = res.filter((r) => r.ok && r.d === t).length;
+  S.xp += good;
+  if (goodToday) { if (S.daily.date !== t) S.daily = { date: t, xp: 0 }; S.daily.xp += goodToday; }
+  S.bestStreak = Math.max(S.bestStreak || 0, S.streak.count);
+  save();
+  updateSideStats(true);
+  toast(`📱 Quiz express : ${good} / ${res.length} bonnes réponses (+${good} XP)`);
+  pushNotifPool();
+  const route = location.hash.replace(/^#\/?/, '').split(/[/?]/)[0];
+  if (['', 'stats', 'review', 'jlpt'].includes(route)) router();
+};
 
 /* =========================================================
    Démarrage
    ========================================================= */
 applySettings();
 router();
+if (NATIVE && NATIVE.setQuizPool) { window.syncNotifQuiz(); pushNotifPool(); }
 
 /* Mode hors ligne (web app installée sur iPhone / ordinateur) */
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol) && !NATIVE) {

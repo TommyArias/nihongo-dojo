@@ -37,9 +37,17 @@
       <div class="side-stats">
         <div class="pill" id="streakPill" title="Jours d'affilée"></div>
         <div class="pill" id="xpPill" title="XP aujourd'hui / objectif"></div>
+        <a class="gear-btn" href="#/settings" aria-label="Réglages" title="Réglages"><svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.6 7.6 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.5 7.5 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.5 7.5 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.5 7.5 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.5 7.5 0 0 0 1.7-1l2.4 1 2-3.4-2-1.6ZM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z" transform="translate(-1 0)"/></svg></a>
       </div>
     </aside>
     <main id="view" tabindex="-1"></main>
+    <nav class="tabbar" aria-label="Navigation">
+      <a href="#/" data-tab="home"><span class="tab-ic jp">家</span><span>Accueil</span></a>
+      <a href="#/jlpt" data-tab="jlpt"><span class="tab-ic jp">級</span><span>JLPT</span></a>
+      <a href="#/learn" data-tab="learn"><span class="tab-ic jp">学</span><span>Apprendre</span></a>
+      <a href="#/practice" data-tab="practice"><span class="tab-ic jp">練</span><span>S'entraîner</span></a>
+      <a href="#/stats" data-tab="stats"><span class="tab-ic jp">統</span><span>Progrès</span></a>
+    </nav>
   </div>
   <div id="toast" role="status" aria-live="polite"></div>
 
@@ -48,6 +56,7 @@
   <script src="js/practice.js"></script>
   <script src="js/strokes.js"></script>
   <script src="js/manga.js"></script>
+  <script src="js/clips.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>
