@@ -1,0 +1,17 @@
+{
+  "name": "Nihongo Dojo — Apprendre le japonais",
+  "short_name": "Nihongo Dojo",
+  "description": "Kana, vocabulaire, kanji, grammaire, écoute, lecture et mangas : prépare le JLPT du N5 au N1.",
+  "lang": "fr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f6f1e7",
+  "theme_color": "#c8402a",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

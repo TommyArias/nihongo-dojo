@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#c8402a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Nihongo Dojo">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <title>Nihongo Dojo — Apprendre le japonais</title>
+  <meta name="description" content="Apprends les hiragana, katakana, le vocabulaire, les kanji et la grammaire japonaise, à ton rythme.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23c8402a'/%3E%3Ctext x='32' y='45' font-size='38' text-anchor='middle' fill='white' font-family='sans-serif'%3E道%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <a class="brand" href="#/">
+        <span class="brand-mark jp">道</span>
+        <span class="brand-text"><b>Nihongo Dojo</b><small class="jp">日本語道場</small></span>
+      </a>
+      <nav class="nav" aria-label="Navigation principale">
+        <a href="#/" data-route=""><span class="nav-ic jp">家</span><span>Accueil</span></a>
+        <a href="#/jlpt" data-route="jlpt"><span class="nav-ic jp">級</span><span>JLPT</span></a>
+        <a href="#/kana" data-route="kana"><span class="nav-ic jp">あ</span><span>Kana</span></a>
+        <a href="#/vocab" data-route="vocab"><span class="nav-ic jp">語</span><span>Vocabulaire</span></a>
+        <a href="#/grammar" data-route="grammar"><span class="nav-ic jp">文</span><span>Grammaire</span></a>
+        <a href="#/kanji" data-route="kanji"><span class="nav-ic jp">漢</span><span>Kanji</span></a>
+        <a href="#/practice" data-route="practice"><span class="nav-ic jp">練</span><span>Entraînement</span></a>
+        <a href="#/phrases" data-route="phrases"><span class="nav-ic jp">話</span><span>Phrases</span></a>
+        <a href="#/stats" data-route="stats"><span class="nav-ic jp">統</span><span>Statistiques</span></a>
+        <a href="#/settings" data-route="settings"><span class="nav-ic jp">設</span><span>Réglages</span></a>
+      </nav>
+      <div class="side-stats">
+        <div class="pill" id="streakPill" title="Jours d'affilée"></div>
+        <div class="pill" id="xpPill" title="XP aujourd'hui / objectif"></div>
+      </div>
+    </aside>
+    <main id="view" tabindex="-1"></main>
+  </div>
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script src="js/data.js"></script>
+  <script src="js/jlpt.js"></script>
+  <script src="js/practice.js"></script>
+  <script src="js/strokes.js"></script>
+  <script src="js/manga.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
